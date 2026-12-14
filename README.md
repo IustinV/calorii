@@ -5,6 +5,7 @@ Datele se salvează doar pe telefon (în browser). Fă din când în când o cop
 
 ## Ce face
 - Obiective implicite + obiective diferite pentru o anumită zi (🎯 Obiectivele zilei).
+- Calculator de obiective (Mifflin-St Jeor): sex, vârstă, înălțime, greutate, activitate, obiectiv → calorii și macronutrienți; propune recalcularea când greutatea se schimbă cu peste 2 kg.
 - Jurnal pe zile și pe mese (Mic dejun, Prânz, Cină, Gustări), cu navigare între zile.
 - Scanare cod de bare → caută produsul în [Open Food Facts](https://world.openfoodfacts.org).
 - Produs negăsit → îl adaugi manual cu valorile la 100 g; e salvat după codul de bare, deci data viitoare e recunoscut.

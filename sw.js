@@ -1,5 +1,5 @@
 // Service worker: aplicația pornește și fără internet.
-const CACHE = 'calorii-v3';
+const CACHE = 'calorii-v4';
 const ASSETS = ['./', './index.html', './styles.css', './app.js', './foods.js', './gym-data.js', './manifest.webmanifest', './icon.svg', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', (e) => {

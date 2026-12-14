@@ -25,7 +25,7 @@ function load() {
     const d = JSON.parse(localStorage.getItem(STORE_KEY));
     if (d && typeof d === 'object') {
       return {
-        settings: { goals: { ...DEFAULT_GOALS, ...(d.settings?.goals || {}) }, weightGoal: num(d.settings?.weightGoal) },
+        settings: { goals: { ...DEFAULT_GOALS, ...(d.settings?.goals || {}) }, weightGoal: num(d.settings?.weightGoal), profile: d.settings?.profile || null },
         days: d.days || {},
         products: d.products || {},
         weights: d.weights || {},
@@ -702,6 +702,8 @@ function openGoals() {
     <p class="muted" style="margin-top:0">${own
       ? `Ziua <b>${esc(dateLabel(current))}</b> are obiective proprii.`
       : `Ziua <b>${esc(dateLabel(current))}</b> folosește obiectivele implicite.`}</p>
+    ${recalcDiff() !== null ? `<div class="notice">Greutatea ta s-a schimbat cu ${signed(recalcDiff())} kg de la ultimul calcul. Merită să recalculezi.</div>` : ''}
+    <button class="btn block" type="button" id="openCalc" style="margin-bottom:14px">🧮 Calculează-mi obiectivele</button>
     <form id="goalsForm" novalidate>
       <div class="grid2">
         ${NUTR.map(({ k, label, unit }) => `<label class="field"><span>${label} (${unit})</span>
@@ -723,6 +725,7 @@ function openGoals() {
       $('#macroKcal', body).textContent = k ? `Macronutrienții aleși înseamnă ~${fmt('kcal', k)} kcal (C ${Math.round(c * 400 / k)}% · P ${Math.round(p * 400 / k)}% · G ${Math.round(f * 900 / k)}%).` : '';
     };
     form.addEventListener('input', info); info();
+    $('#openCalc', body).addEventListener('click', () => openCalculator({ push: true }));
     form.addEventListener('submit', (ev) => {
       ev.preventDefault();
       const scope = ev.submitter?.dataset.scope || 'day';
@@ -837,7 +840,9 @@ function renderWeight() {
     </div>
     ${goalHtml}
     ${recent.length > 1 ? weightChart(recent, null, { h: 60, labels: false }) : ''}
-    <div style="margin-top:10px" class="row">${btn}<button class="btn" data-wact="open" aria-label="Istoric greutate">📈</button></div>`;
+    <div style="margin-top:10px" class="row">${btn}<button class="btn" data-wact="open" aria-label="Istoric greutate">📈</button></div>
+    ${current === todayKey() && recalcDiff() !== null ? `<div class="notice" style="margin:10px 0 0">Ai ${recalcDiff() < 0 ? 'slăbit' : 'luat'} ${kgFmt(Math.abs(recalcDiff()))} kg de la ultimul calcul al obiectivelor.
+      <button class="link-btn" data-wact="recalc">Recalculează obiectivele →</button></div>` : ''}`;
 }
 
 function openWeight({ range = 90 } = {}) {
@@ -1341,6 +1346,139 @@ $('#gymFreeBtn').addEventListener('click', () => {
   else startWorkout(null, null);
 });
 
+// ---------- Calculator de obiective ----------
+const ACTIVITY = [
+  { f: 1.2, name: 'Sedentar', d: 'muncă de birou, fără sport' },
+  { f: 1.375, name: 'Ușor activ', d: '1–3 antrenamente pe săptămână' },
+  { f: 1.55, name: 'Activ', d: '3–5 antrenamente pe săptămână' },
+  { f: 1.725, name: 'Foarte activ', d: '6–7 antrenamente pe săptămână' },
+  { f: 1.9, name: 'Extrem de activ', d: 'muncă fizică grea + sport zilnic' },
+];
+const GOAL_TYPES = [
+  { id: 'lose', name: 'Slăbire', adj: -0.2, d: '−20% calorii' },
+  { id: 'lose-slow', name: 'Slăbire lentă', adj: -0.1, d: '−10% calorii' },
+  { id: 'maintain', name: 'Menținere', adj: 0, d: 'aceeași greutate' },
+  { id: 'gain', name: 'Masă musculară', adj: 0.1, d: '+10% calorii' },
+];
+
+/** Mifflin-St Jeor → consum zilnic → obiectiv → macronutrienți */
+function calcGoals({ sex, age, height, weight, activity, goal }) {
+  const bmr = 10 * weight + 6.25 * height - 5 * age + (sex === 'f' ? -161 : 5);
+  const tdee = bmr * activity;
+  const gt = GOAL_TYPES.find((x) => x.id === goal) || GOAL_TYPES[2];
+  let kcal = tdee * (1 + gt.adj);
+  const floor = sex === 'f' ? 1200 : 1500;
+  const floored = kcal < floor;
+  if (floored) kcal = floor;
+  kcal = Math.round(kcal / 10) * 10;
+  const protein = Math.round(Math.min(weight * (gt.adj < 0 ? 2.0 : 1.8), (kcal * 0.35) / 4));
+  const fat = Math.round(Math.min(Math.max(weight * 0.8, (kcal * 0.2) / 9), (kcal * 0.35) / 9));
+  const carbs = Math.max(0, Math.round((kcal - protein * 4 - fat * 9) / 4));
+  const perWeek = ((kcal - tdee) * 7) / 7700; // ~7.700 kcal ≈ 1 kg
+  return { bmr, tdee, kcal, protein, fat, carbs, floored, floor, perWeek, gt };
+}
+
+/** nivel de activitate sugerat din antrenamentele din ultimele 4 săptămâni sau din programul ales */
+function suggestedActivity() {
+  const t = todayKey();
+  const recent = db.gym.workouts.filter((w) => daysBetween(w.date, t) < 28);
+  const firstDay = db.gym.workouts[0]?.date;
+  let perWeek = null, why = '';
+  if (firstDay && daysBetween(firstDay, t) >= 13) {
+    perWeek = recent.length / 4; why = `faci ~${nf1.format(perWeek)} antrenamente pe săptămână`;
+  } else {
+    const p = PROGRAMS.find((x) => x.id === db.gym.programId);
+    if (p) { perWeek = firstNum(p.perWeek); why = `programul ${p.name}`; }
+  }
+  if (perWeek === null) return null;
+  const f = perWeek < 1 ? 1.2 : perWeek < 3 ? 1.375 : perWeek <= 5 ? 1.55 : 1.725;
+  return { f, why };
+}
+
+function openCalculator({ push = false } = {}) {
+  const pr = db.settings.profile || {};
+  const year = new Date().getFullYear();
+  const lastW = weightAt(todayKey())?.kg ?? pr.calcWeight ?? null;
+  const sug = suggestedActivity();
+  const act = pr.activity ?? sug?.f ?? 1.375;
+  const html = `
+    <p class="muted" style="margin-top:0">Estimez câte calorii arzi pe zi (formula Mifflin-St Jeor) și îți propun calorii și macronutrienți după obiectiv.</p>
+    <form id="calcForm" novalidate>
+      <div class="grid2">
+        <label class="field"><span>Sex</span><select class="input" name="sex">
+          <option value="m" ${pr.sex !== 'f' ? 'selected' : ''}>Bărbat</option><option value="f" ${pr.sex === 'f' ? 'selected' : ''}>Femeie</option></select></label>
+        <label class="field"><span>Vârsta (ani)</span><input class="input" name="age" inputmode="numeric" value="${pr.birthYear ? year - pr.birthYear : ''}" placeholder="ex. 30" autocomplete="off"></label>
+        <label class="field"><span>Înălțime (cm)</span><input class="input" name="height" inputmode="decimal" value="${inputVal(pr.height)}" placeholder="ex. 180" autocomplete="off"></label>
+        <label class="field"><span>Greutate (kg)</span><input class="input" name="weight" inputmode="decimal" value="${inputVal(lastW)}" placeholder="ex. 80" autocomplete="off"></label>
+      </div>
+      <label class="field"><span>Activitate</span><select class="input" name="activity">
+        ${ACTIVITY.map((a) => `<option value="${a.f}" ${Math.abs(a.f - act) < 0.001 ? 'selected' : ''}>${a.name} – ${a.d}</option>`).join('')}</select></label>
+      ${sug ? `<p class="hint">Sugestie: <b>${ACTIVITY.find((a) => a.f === sug.f).name}</b> (${esc(sug.why)}).</p>` : ''}
+      <label class="field"><span>Obiectiv</span><select class="input" name="goal">
+        ${GOAL_TYPES.map((g) => `<option value="${g.id}" ${(pr.goal || 'maintain') === g.id ? 'selected' : ''}>${g.name} (${g.d})</option>`).join('')}</select></label>
+    </form>
+    <div id="calcOut"></div>`;
+  openSheet('Calculator obiective', html, (body) => {
+    const form = $('#calcForm', body);
+    const out = $('#calcOut', body);
+    let res = null, input = null;
+    const read = () => {
+      const F = form.elements;
+      const v = { sex: F.sex.value, age: num(F.age.value), height: num(F.height.value), weight: num(F.weight.value), activity: Number(F.activity.value), goal: F.goal.value };
+      const ok = v.age >= 14 && v.age <= 100 && v.height >= 120 && v.height <= 230 && v.weight >= 30 && v.weight <= 300;
+      return ok ? v : null;
+    };
+    const draw = () => {
+      input = read();
+      if (!input) { res = null; out.innerHTML = '<p class="muted">Completează vârsta, înălțimea și greutatea ca să vezi rezultatul.</p>'; return; }
+      res = calcGoals(input);
+      const pw = res.perWeek;
+      out.innerHTML = `
+        <div class="section-title">Calculul</div>
+        <ul class="ex-list">
+          <li><span>Metabolism bazal (în repaus)</span><span>${fmt('kcal', res.bmr)} kcal</span></li>
+          <li><span>Consum zilnic estimat (× ${String(input.activity).replace('.', ',')})</span><span>${fmt('kcal', res.tdee)} kcal</span></li>
+          <li><span>Obiectiv: ${esc(res.gt.name)} (${esc(res.gt.d)})</span><span><b>${fmt('kcal', res.kcal)} kcal</b></span></li>
+        </ul>
+        ${res.floored ? `<div class="notice warn" style="margin-top:10px">Am ridicat caloriile la minimum ${fmt('kcal', res.floor)} kcal. Sub această valoare e recomandat să slăbești doar sub îndrumarea unui medic sau nutriționist.</div>` : ''}
+        <div class="section-title">Obiectivele propuse pe zi</div>
+        <div class="chips big">
+          <div class="chip kcal"><b>${fmt('kcal', res.kcal)}</b><small>kcal</small></div>
+          <div class="chip carbs"><b>${res.carbs}</b><small>Carbo (g)</small></div>
+          <div class="chip protein"><b>${res.protein}</b><small>Prot (g)</small></div>
+          <div class="chip fat"><b>${res.fat}</b><small>Grăs (g)</small></div>
+        </div>
+        <p class="hint">Proteine ${nf1.format(res.protein / input.weight)} g/kg · grăsimi ${nf1.format(res.fat / input.weight)} g/kg · carbohidrații completează restul.
+          ${Math.abs(pw) >= 0.05 ? `Ritm estimat: <b>${signed(pw)} kg/săptămână</b>.` : 'Greutatea ar trebui să rămână stabilă.'}</p>
+        <p class="hint">E o estimare (±10%). După 2–3 săptămâni verifică graficul de greutate: dacă nu evoluează cum vrei, ajustează caloriile cu ~100–200 kcal.</p>
+        <button class="btn primary block" id="applyCalc">Folosește ca obiective implicite</button>`;
+    };
+    form.addEventListener('input', draw);
+    form.addEventListener('change', draw);
+    draw();
+    out.addEventListener('click', (ev) => {
+      if (!ev.target.closest('#applyCalc') || !res) return;
+      db.settings.profile = {
+        sex: input.sex, birthYear: new Date().getFullYear() - Math.round(input.age), height: input.height,
+        activity: input.activity, goal: input.goal, calcWeight: input.weight, calcAt: todayKey(),
+      };
+      db.settings.goals = { kcal: res.kcal, carbs: res.carbs, protein: res.protein, fat: res.fat };
+      if (!Object.keys(db.weights).length) db.weights[todayKey()] = Math.round(input.weight * 10) / 10;
+      save(); render(); closeSheet();
+      toast(`Obiective noi: ${fmt('kcal', res.kcal)} kcal · C ${res.carbs} · P ${res.protein} · G ${res.fat}`, 4000);
+    });
+  }, { push });
+}
+
+/** diferența de greutate față de ultimul calcul (null dacă nu e cazul să recalculezi) */
+function recalcDiff() {
+  const pr = db.settings.profile;
+  const w = weightAt(todayKey());
+  if (!pr?.calcWeight || !w) return null;
+  const d = w.kg - pr.calcWeight;
+  return Math.abs(d) >= 2 ? d : null;
+}
+
 // ---------- Setări ----------
 function openSettings() {
   const prods = productsSorted();
@@ -1406,7 +1544,11 @@ $('#prevDay').addEventListener('click', () => { current = shiftKey(current, -1);
 $('#nextDay').addEventListener('click', () => { current = shiftKey(current, 1); render(); });
 $('#datePicker').addEventListener('change', (ev) => { if (ev.target.value) { current = ev.target.value; render(); } });
 $('#goalsBtn').addEventListener('click', openGoals);
-$('#weightCard').addEventListener('click', (ev) => { if (ev.target.closest('[data-wact]')) openWeight(); });
+$('#weightCard').addEventListener('click', (ev) => {
+  const a = ev.target.closest('[data-wact]')?.dataset.wact;
+  if (a === 'recalc') openCalculator();
+  else if (a) openWeight();
+});
 $('#settingsBtn').addEventListener('click', openSettings);
 $('#addBtn').addEventListener('click', () => openAdd());
 $('#scanBtn').addEventListener('click', () => openScanner());
