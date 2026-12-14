@@ -1,0 +1,32 @@
+# Calorii – jurnal alimentar pentru telefon
+
+Aplicație web instalabilă (PWA): calorii, carbohidrați, proteine, grăsimi.
+Datele se salvează doar pe telefon (în browser). Fă din când în când o copie din **Setări → Exportă**.
+
+## Ce face
+- Obiective implicite + obiective diferite pentru o anumită zi (🎯 Obiectivele zilei).
+- Jurnal pe zile și pe mese (Mic dejun, Prânz, Cină, Gustări), cu navigare între zile.
+- Scanare cod de bare → caută produsul în [Open Food Facts](https://world.openfoodfacts.org).
+- Produs negăsit → îl adaugi manual cu valorile la 100 g; e salvat după codul de bare, deci data viitoare e recunoscut.
+- Introduci gramele mâncate → valorile se calculează direct proporțional (valoare la 100 g × grame / 100).
+- Căutare în produsele tale, editare și ștergere, copiere a zilei anterioare, grafic pe 7 zile.
+
+## Cum o pui pe telefon
+Camera merge doar prin **HTTPS**, deci aplicația trebuie publicată pe un hosting gratuit:
+
+**Varianta GitHub Pages**
+1. Creează un repository pe github.com și încarcă toate fișierele din acest folder.
+2. Settings → Pages → Branch: `main` / root → Save.
+3. Deschide pe telefon adresa primită (`https://<user>.github.io/<repo>/`).
+
+**Varianta Netlify**: intră pe app.netlify.com/drop și trage folderul în pagină.
+
+Apoi pe telefon:
+- **Android (Chrome)**: meniul ⋮ → *Adaugă pe ecranul de pornire* / *Instalează aplicația*.
+- **iPhone (Safari)**: butonul Partajare → *Adaugă pe ecranul principal*.
+
+## Test pe calculator
+```
+python -m http.server 8765
+```
+apoi deschide http://localhost:8765

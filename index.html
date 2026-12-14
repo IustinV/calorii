@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="ro">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#15803d">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Calorii">
+  <title>Calorii</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <button id="prevDay" class="icon-btn" aria-label="Ziua anterioară">‹</button>
+    <label class="date-label">
+      <span id="dateText"></span>
+      <input type="date" id="datePicker" aria-label="Alege data">
+    </label>
+    <button id="nextDay" class="icon-btn" aria-label="Ziua următoare">›</button>
+    <button id="settingsBtn" class="icon-btn small" aria-label="Setări">⚙</button>
+  </header>
+
+  <main>
+    <section class="card summary">
+      <div class="ring-wrap">
+        <svg viewBox="0 0 120 120" class="ring" aria-hidden="true">
+          <circle cx="60" cy="60" r="52" class="ring-bg"></circle>
+          <circle cx="60" cy="60" r="52" class="ring-fg" id="ringFg"></circle>
+        </svg>
+        <div class="ring-center">
+          <div class="ring-value" id="kcalLeft">0</div>
+          <div class="ring-label" id="kcalLeftLabel">kcal rămase</div>
+        </div>
+      </div>
+      <div class="summary-right">
+        <div class="kcal-line"><b id="kcalEaten">0</b> / <span id="kcalGoal">0</span> kcal</div>
+        <div id="macroBars"></div>
+        <button id="goalsBtn" class="link-btn">🎯 Obiectivele zilei</button>
+      </div>
+    </section>
+
+    <div id="meals"></div>
+  </main>
+
+  <nav class="bottombar">
+    <button id="addBtn" class="btn">＋ Adaugă aliment</button>
+    <button id="scanBtn" class="btn primary">▥ Scanează</button>
+  </nav>
+
+  <div id="sheet" class="sheet" hidden>
+    <div class="sheet-backdrop" data-close></div>
+    <div class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="sheetTitle">
+      <div class="sheet-head">
+        <button class="icon-btn small" id="sheetBack" aria-label="Înapoi" hidden>‹</button>
+        <h2 id="sheetTitle"></h2>
+        <button class="icon-btn small" data-close aria-label="Închide">✕</button>
+      </div>
+      <div id="sheetBody" class="sheet-body"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
