@@ -1,5 +1,7 @@
 // ===== Calorii – jurnal alimentar (PWA, date salvate local pe telefon) =====
 
+import { FOODS } from './foods.js';
+
 const STORE_KEY = 'calorii.v1';
 const MEALS = [
   { id: 'breakfast', name: 'Mic dejun' },
@@ -22,13 +24,14 @@ function load() {
     const d = JSON.parse(localStorage.getItem(STORE_KEY));
     if (d && typeof d === 'object') {
       return {
-        settings: { goals: { ...DEFAULT_GOALS, ...(d.settings?.goals || {}) } },
+        settings: { goals: { ...DEFAULT_GOALS, ...(d.settings?.goals || {}) }, weightGoal: num(d.settings?.weightGoal) },
         days: d.days || {},
         products: d.products || {},
+        weights: d.weights || {},
       };
     }
   } catch (e) { console.warn('Date corupte, pornesc de la zero', e); }
-  return { settings: { goals: { ...DEFAULT_GOALS } }, days: {}, products: {} };
+  return { settings: { goals: { ...DEFAULT_GOALS }, weightGoal: null }, days: {}, products: {}, weights: {} };
 }
 let db = load();
 function save() {
@@ -150,6 +153,7 @@ function render() {
       ${list.length ? list.map(entryRow).join('') : ''}
     </section>`;
   }).join('') + weekCard();
+  renderWeight();
 }
 
 function entryRow(e) {
@@ -231,14 +235,30 @@ function productsSorted() {
 }
 
 function productRow(p) {
-  return `<button class="list-item" data-prod="${esc(p.key)}">
+  const attr = p.onlineIdx !== undefined ? `data-online="${p.onlineIdx}"` : `data-prod="${esc(p.key)}"`;
+  const kc = p.per100.kcal === null || p.per100.kcal === undefined ? '? kcal' : fmt('kcal', p.per100.kcal) + ' kcal';
+  return `<button class="list-item" ${attr}>
     ${p.image ? `<img class="thumb" src="${esc(p.image)}" alt="" loading="lazy">` : ''}
     <div class="grow">
       <div class="t">${esc(p.name)}</div>
-      <div class="s">${p.brand ? esc(p.brand) + ' · ' : ''}${fmt('kcal', p.per100.kcal)} kcal / 100 g</div>
+      <div class="s">${p.brand ? esc(p.brand) + ' · ' : ''}${kc} / 100 g${p.source === 'generic' ? ' · valori medii' : ''}</div>
     </div>
     <span class="muted">›</span>
   </button>`;
+}
+
+function matchScore(q, p) {
+  const toks = norm(q).split(/\s+/).filter(Boolean);
+  const name = norm(p.name);
+  const all = name + ' ' + norm((p.brand || '') + ' ' + (p.barcode || '') + ' ' + (p.tags || ''));
+  if (!toks.every((t) => all.includes(t))) return -1;
+  if (name.startsWith(toks[0])) return 0;
+  if (toks.every((t) => name.includes(t))) return 1;
+  return 2;
+}
+function searchList(q, items) {
+  return items.map((p) => [matchScore(q, p), p]).filter(([s]) => s >= 0)
+    .sort((a, b) => a[0] - b[0] || a[1].name.localeCompare(b[1].name, 'ro')).map(([, p]) => p);
 }
 
 function openAdd(meal = defaultMeal()) {
@@ -247,31 +267,87 @@ function openAdd(meal = defaultMeal()) {
       <button class="btn primary" data-act="scan">▥ Scanează cod</button>
       <button class="btn" data-act="manual">✏️ Produs nou</button>
     </div>
-    <input class="input" type="search" id="prodSearch" placeholder="Caută în produsele tale…" autocomplete="off">
-    <div class="section-title" id="prodListTitle">Folosite recent</div>
-    <div id="prodList"></div>`;
+    <input class="input" type="search" id="prodSearch" placeholder="Caută: banană, piept de pui, orez…" autocomplete="off">
+    <div id="results"></div>`;
   openSheet('Adaugă la ' + MEALS.find((m) => m.id === meal).name, html, (body) => {
-    const list = $('#prodList', body);
+    const input = $('#prodSearch', body);
+    const res = $('#results', body);
+    let online = [];
+    let onlineQ = '';
+    let reqId = 0;
+
     const draw = () => {
-      const q = norm($('#prodSearch', body).value);
-      const items = productsSorted().filter((p) => !q || norm(p.name + ' ' + (p.brand || '') + ' ' + (p.barcode || '')).includes(q));
-      $('#prodListTitle', body).textContent = q ? 'Rezultate' : 'Folosite recent';
-      list.innerHTML = items.length
-        ? items.slice(0, 60).map(productRow).join('')
-        : `<p class="muted">${q ? 'Niciun produs găsit. Scanează-l sau adaugă-l ca produs nou.' : 'Încă nu ai produse salvate. Scanează un cod de bare sau adaugă un produs manual.'}</p>`;
+      const q = input.value.trim();
+      const saved = productsSorted();
+      if (!q) {
+        res.innerHTML = saved.length
+          ? `<div class="section-title">Folosite recent</div>${saved.slice(0, 40).map(productRow).join('')}`
+          : `<p class="muted" style="margin-top:14px">Caută un aliment (de ex. „banană”) sau scanează codul de bare al unui produs.</p>`;
+        return;
+      }
+      const mine = searchList(q, saved);
+      const savedKeys = new Set(saved.map((p) => p.key));
+      const basic = searchList(q, FOODS.filter((f) => !savedKeys.has(f.key)));
+      let h = '';
+      if (mine.length) h += `<div class="section-title">Produsele tale</div>${mine.slice(0, 30).map(productRow).join('')}`;
+      if (basic.length) h += `<div class="section-title">Alimente de bază · valori medii</div>${basic.slice(0, 30).map(productRow).join('')}`;
+      if (!mine.length && !basic.length) h += `<p class="muted" style="margin-top:14px">Nu am găsit „${esc(q)}” în listă.</p>`;
+      h += `<div class="section-title">Produse de marcă (online)</div><div id="online">`;
+      if (onlineQ === q && online.length) h += online.map((p, i) => productRow({ ...p, key: '', onlineIdx: i })).join('');
+      else if (onlineQ === q) h += `<p class="muted">Niciun rezultat online pentru „${esc(q)}”.</p>`;
+      else h += `<button class="btn block" data-act="online">🔎 Caută „${esc(q)}” online</button>`;
+      h += `</div>`;
+      res.innerHTML = h;
     };
     draw();
-    $('#prodSearch', body).addEventListener('input', draw);
-    list.addEventListener('click', (ev) => {
-      const b = ev.target.closest('[data-prod]');
-      if (b) openPortion({ product: { key: b.dataset.prod, ...db.products[b.dataset.prod] }, meal, push: true });
-    });
-    body.addEventListener('click', (ev) => {
+    input.addEventListener('input', draw);
+    input.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') input.blur(); });
+
+    body.addEventListener('click', async (ev) => {
       const a = ev.target.closest('[data-act]')?.dataset.act;
-      if (a === 'scan') openScanner(meal, true);
-      if (a === 'manual') openManual({ meal, push: true, prefill: { name: $('#prodSearch', body).value.trim() } });
+      if (a === 'scan') return openScanner(meal, true);
+      if (a === 'manual') return openManual({ meal, push: true, prefill: { name: input.value.trim() } });
+      if (a === 'online') {
+        const q = input.value.trim();
+        const my = ++reqId;
+        $('#online', body).innerHTML = '<div class="spinner"></div>';
+        try {
+          const r = await searchOFF(q);
+          if (my !== reqId) return;
+          online = r; onlineQ = q;
+        } catch (e) {
+          console.warn(e);
+          if (my !== reqId) return;
+          $('#online', body).innerHTML = '<p class="muted">Căutarea online nu a mers (fără internet?). Încearcă din nou.</p>';
+          return;
+        }
+        if (input.value.trim() === q) draw();
+        return;
+      }
+      const oi = ev.target.closest('[data-online]')?.dataset.online;
+      if (oi !== undefined) return pickOnline(online[+oi], meal);
+      const key = ev.target.closest('[data-prod]')?.dataset.prod;
+      if (key) {
+        const p = db.products[key] ? { key, ...db.products[key] } : FOODS.find((f) => f.key === key);
+        if (p) openPortion({ product: p, meal, push: true });
+      }
     });
   });
+}
+
+function pickOnline(found, meal) {
+  if (!found) return;
+  const v = found.per100;
+  const complete = v.kcal !== null && v.carbs !== null && v.protein !== null && v.fat !== null && found.name;
+  if (!complete) {
+    openManual({ meal, push: true, prefill: found, warn: true,
+      notice: 'Produsului îi lipsesc unele valori. Completează-le de pe etichetă (la 100 g).' });
+    return;
+  }
+  const key = found.barcode || 'm:' + uid();
+  const product = { ...found, per100: { ...v }, source: 'off' };
+  for (const { k } of NUTR) product.per100[k] = Math.round(product.per100[k] * 10) / 10;
+  openPortion({ product: { key, ...product }, meal, push: true });
 }
 
 // ---------- Porție: cantitate în grame -> valori calculate ----------
@@ -335,6 +411,9 @@ function openPortion({ product, meal, entry, push = false }) {
           id: uid(), meal: mealId, name: p.name, brand: p.brand || '', barcode: p.barcode || '',
           productKey: p.key, grams, per100: { ...p.per100 }, ts: Date.now(),
         });
+        if (p.key && !db.products[p.key]) {
+          db.products[p.key] = { name: p.name, brand: p.brand || '', barcode: p.barcode || '', per100: { ...p.per100 }, source: p.source || 'manual', image: p.image || '' };
+        }
         if (p.key && db.products[p.key]) {
           db.products[p.key].lastUsed = Date.now();
           db.products[p.key].lastGrams = grams;
@@ -420,6 +499,35 @@ function openManual({ meal, prefill = {}, notice = '', warn = false, push = fals
 }
 
 // ---------- Căutare cod de bare ----------
+function offProduct(p, code) {
+  const n = p.nutriments || {};
+  const g = (...keys) => { for (const k of keys) { const v = num(n[k]); if (v !== null) return v; } return null; };
+  let kcal = g('energy-kcal_100g');
+  if (kcal === null) { const kj = g('energy-kj_100g', 'energy_100g'); if (kj !== null) kcal = kj / 4.184; }
+  const str = (v) => (typeof v === 'string' ? v : '');
+  let brand = Array.isArray(p.brands) ? p.brands[0] : str(p.brands).split(',')[0];
+  brand = String(brand || '').replace(/^[a-z]{2}:/, '').trim();
+  return {
+    name: (str(p.product_name_ro) || str(p.product_name) || str(p.generic_name)).trim(),
+    brand,
+    barcode: String(code || p.code || '').replace(/\D/g, ''),
+    image: str(p.image_front_small_url),
+    per100: { kcal, carbs: g('carbohydrates_100g'), protein: g('proteins_100g'), fat: g('fat_100g') },
+  };
+}
+
+async function searchOFF(q) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 15000);
+  try {
+    const url = `https://search.openfoodfacts.org/search?q=${encodeURIComponent(q)}&page_size=25&fields=code,product_name,product_name_ro,generic_name,brands,nutriments,image_front_small_url`;
+    const r = await fetch(url, { signal: ctrl.signal });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const j = await r.json();
+    return (j.hits || []).map((h) => offProduct(h)).filter((p) => p.name);
+  } finally { clearTimeout(timer); }
+}
+
 async function fetchOFF(code) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 12000);
@@ -430,19 +538,7 @@ async function fetchOFF(code) {
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const j = await r.json();
     if (j.status !== 1 || !j.product) return null;
-    const p = j.product;
-    const n = p.nutriments || {};
-    const g = (...keys) => { for (const k of keys) { const v = num(n[k]); if (v !== null) return v; } return null; };
-    let kcal = g('energy-kcal_100g');
-    if (kcal === null) { const kj = g('energy-kj_100g', 'energy_100g'); if (kj !== null) kcal = kj / 4.184; }
-    const per100 = { kcal, carbs: g('carbohydrates_100g'), protein: g('proteins_100g'), fat: g('fat_100g') };
-    return {
-      name: (p.product_name_ro || p.product_name || p.generic_name || '').trim(),
-      brand: (p.brands || '').split(',')[0].trim(),
-      barcode: code,
-      image: p.image_front_small_url || '',
-      per100,
-    };
+    return offProduct(j.product, code);
   } finally { clearTimeout(timer); }
 }
 
@@ -648,6 +744,174 @@ function openGoals() {
   });
 }
 
+// ---------- Greutate ----------
+function weightEntries() {
+  return Object.entries(db.weights).sort((a, b) => (a[0] < b[0] ? -1 : 1)).map(([k, kg]) => ({ k, kg }));
+}
+function weightAt(key) {
+  let last = null;
+  for (const e of weightEntries()) { if (e.k <= key) last = e; else break; }
+  return last;
+}
+const daysBetween = (a, b) => Math.round((dateOf(b) - dateOf(a)) / 86400000);
+const shortDate = (key) => dateOf(key).toLocaleDateString('ro-RO', { day: 'numeric', month: 'short' });
+const kgFmt = (v) => nf1.format(v);
+const signed = (v) => (v > 0 ? '+' : v < 0 ? '−' : '') + nf1.format(Math.abs(v));
+
+/** ritmul (kg/săptămână) din cântăririle ultimelor 28 de zile – regresie liniară */
+function weeklyRate(upTo) {
+  const pts = weightEntries().filter((e) => e.k <= upTo && daysBetween(e.k, upTo) <= 28);
+  if (pts.length < 3 || daysBetween(pts[0].k, pts[pts.length - 1].k) < 6) return null;
+  const xs = pts.map((p) => daysBetween(pts[0].k, p.k)), ys = pts.map((p) => p.kg);
+  const mx = xs.reduce((a, b) => a + b) / xs.length, my = ys.reduce((a, b) => a + b) / ys.length;
+  let num_ = 0, den = 0;
+  xs.forEach((x, i) => { num_ += (x - mx) * (ys[i] - my); den += (x - mx) ** 2; });
+  return den ? (num_ / den) * 7 : null;
+}
+
+function weightChart(points, goal, { h = 150, labels = true } = {}) {
+  const W = 320, H = h, padL = labels ? 34 : 4, padR = 8, padT = 10, padB = labels ? 20 : 6;
+  if (!points.length) return '';
+  const vals = points.map((p) => p.kg).concat(goal ? [goal] : []);
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  const pad = Math.max((hi - lo) * 0.15, 0.5);
+  lo -= pad; hi += pad;
+  const span = Math.max(daysBetween(points[0].k, points[points.length - 1].k), 1);
+  const X = (k) => points.length === 1 ? (padL + W - padR) / 2 : padL + (daysBetween(points[0].k, k) / span) * (W - padL - padR);
+  const Y = (v) => padT + (1 - (v - lo) / (hi - lo)) * (H - padT - padB);
+  const path = points.map((p, i) => `${i ? 'L' : 'M'}${X(p.k).toFixed(1)},${Y(p.kg).toFixed(1)}`).join('');
+  let s = `<svg class="wchart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Evoluția greutății">`;
+  if (labels) {
+    for (const v of [hi - pad, lo + pad]) {
+      s += `<line class="grid" x1="${padL}" x2="${W - padR}" y1="${Y(v)}" y2="${Y(v)}"></line><text x="${padL - 4}" y="${Y(v) + 3}" text-anchor="end">${kgFmt(v)}</text>`;
+    }
+    s += `<text x="${padL}" y="${H - 4}">${shortDate(points[0].k)}</text>`;
+    if (points.length > 1) s += `<text x="${W - padR}" y="${H - 4}" text-anchor="end">${shortDate(points[points.length - 1].k)}</text>`;
+  }
+  if (goal) s += `<line class="wg" x1="${padL}" x2="${W - padR}" y1="${Y(goal)}" y2="${Y(goal)}"></line>${labels ? `<text class="wgt" x="${W - padR}" y="${Y(goal) - 4}" text-anchor="end">obiectiv ${kgFmt(goal)}</text>` : ''}`;
+  s += `<path class="wl" d="${path}"></path>`;
+  if (points.length <= 60) s += points.map((p) => `<circle class="wp" cx="${X(p.k).toFixed(1)}" cy="${Y(p.kg).toFixed(1)}" r="${labels ? 3.2 : 2.4}"></circle>`).join('');
+  return s + '</svg>';
+}
+
+function renderWeight() {
+  const el = $('#weightCard');
+  const list = weightEntries();
+  const goal = db.settings.weightGoal;
+  const has = db.weights[current] !== undefined;
+  const dl = dateLabel(current).toLowerCase();
+  const btn = `<button class="btn ${has ? '' : 'primary'} block" data-wact="weigh">${has ? `✎ Modifică greutatea de ${esc(dl)}` : `⚖ Cântărește-te ${current === todayKey() ? 'azi' : '– ' + esc(dl)}`}</button>`;
+  if (!list.length) {
+    el.innerHTML = `<div class="meal-head"><h3>Greutate</h3></div>
+      <p class="muted">Cântărește-te zilnic (ideal dimineața) ca să vezi evoluția și cât mai ai până la obiectiv.</p>${btn}`;
+    return;
+  }
+  const cur = weightAt(current);
+  if (!cur) {
+    el.innerHTML = `<div class="meal-head"><h3>Greutate</h3></div><p class="muted">Nicio cântărire până la această dată.</p>${btn}`;
+    return;
+  }
+  const start = list[0];
+  const fromStart = cur.kg - start.kg;
+  let goalHtml = '';
+  if (goal) {
+    const left = cur.kg - goal;
+    const total = start.kg - goal;
+    const reached = total === 0 ? Math.abs(left) < 0.05 : (total > 0 ? left <= 0 : left >= 0);
+    const prog = total === 0 ? 1 : Math.max(0, Math.min(1, (start.kg - cur.kg) / total));
+    goalHtml = `<div class="macro" style="margin-top:8px">
+      <div class="macro-top"><span>${reached ? '🎉 Obiectiv atins!' : `Mai ai <b>${kgFmt(Math.abs(left))} kg</b> până la ${kgFmt(goal)} kg`}</span><span>${Math.round(prog * 100)}%</span></div>
+      <div class="bar"><i style="width:${prog * 100}%;background:var(--accent)"></i></div></div>`;
+  }
+  const recent = list.filter((e) => e.k <= current && daysBetween(e.k, current) <= 30);
+  el.innerHTML = `<div class="meal-head"><h3>Greutate</h3><span class="meal-kcal">${goal ? 'obiectiv ' + kgFmt(goal) + ' kg' : ''}</span></div>
+    <div class="wrow">
+      <div><span class="weight-big">${kgFmt(cur.kg)}</span> kg
+        <div class="muted">${cur.k === current ? esc(dateLabel(cur.k)) : 'ultima: ' + esc(dateLabel(cur.k))}${list.length > 1 ? ` · ${signed(fromStart)} kg de la început` : ''}</div></div>
+    </div>
+    ${goalHtml}
+    ${recent.length > 1 ? weightChart(recent, null, { h: 60, labels: false }) : ''}
+    <div style="margin-top:10px" class="row">${btn}<button class="btn" data-wact="open" aria-label="Istoric greutate">📈</button></div>`;
+}
+
+function openWeight({ range = 90 } = {}) {
+  const list = weightEntries();
+  const goal = db.settings.weightGoal;
+  const own = db.weights[current];
+  const dl = dateLabel(current);
+  const shown = range ? list.filter((e) => daysBetween(e.k, current) <= range && e.k <= current) : list.filter((e) => e.k <= current);
+  const rate = weeklyRate(current);
+  const cur = weightAt(current);
+  let rateHtml = '';
+  if (rate !== null) {
+    rateHtml = `<p class="muted">Ritm în ultimele 4 săptămâni: <b>${signed(rate)} kg/săptămână</b>`;
+    if (goal && cur && Math.abs(rate) >= 0.05 && Math.sign(goal - cur.kg) === Math.sign(rate) && Math.abs(goal - cur.kg) >= 0.1) {
+      const weeks = Math.abs(goal - cur.kg) / Math.abs(rate);
+      const eta = new Date(dateOf(current).getTime() + weeks * 7 * 86400000);
+      rateHtml += ` · la ritmul ăsta atingi obiectivul în ~${Math.round(weeks)} săpt. (${eta.toLocaleDateString('ro-RO', { day: 'numeric', month: 'short', year: 'numeric' })})`;
+    }
+    rateHtml += '</p>';
+  }
+  const rows = list.slice().reverse().map((e, i, arr) => {
+    const prev = arr[i + 1];
+    const d = prev ? e.kg - prev.kg : null;
+    return `<div class="list-item">
+      <div class="grow"><div class="t">${kgFmt(e.kg)} kg</div><div class="s">${esc(dateLabel(e.k))}${d !== null ? ` · ${signed(d)} kg` : ''}</div></div>
+      <button class="icon-btn small" data-wdel="${e.k}" aria-label="Șterge cântărirea din ${esc(dateLabel(e.k))}">🗑</button>
+    </div>`;
+  }).join('');
+
+  const html = `
+    <form id="wForm" novalidate>
+      <label class="field"><span>Greutatea de ${esc(dl.toLowerCase())} (kg)</span>
+        <div class="row"><input class="input" name="kg" inputmode="decimal" value="${inputVal(own)}" placeholder="${cur ? inputVal(cur.kg) : 'ex. 80,5'}" autocomplete="off">
+        <button class="btn primary" type="submit">Salvează</button></div></label>
+    </form>
+    <form id="wgForm" novalidate>
+      <label class="field"><span>Greutatea țintă (kg)</span>
+        <div class="row"><input class="input" name="goal" inputmode="decimal" value="${inputVal(goal)}" placeholder="ex. 75" autocomplete="off">
+        <button class="btn" type="submit">Setează</button></div></label>
+    </form>
+    ${list.length ? `
+      <div class="section-title">Evoluție</div>
+      <div class="quick seg">${[[30, '30 zile'], [90, '90 zile'], [0, 'Tot']].map(([r, l]) => `<button data-range="${r}" class="${r === range ? 'on' : ''}">${l}</button>`).join('')}</div>
+      ${shown.length ? weightChart(shown, goal) : '<p class="muted">Nicio cântărire în perioada aleasă.</p>'}
+      ${rateHtml}
+      <div class="section-title">Cântăriri</div>${rows}` : ''}`;
+  openSheet('Greutate', html, (body) => {
+    if (own === undefined) { const inp = $('#wForm', body).elements.kg; setTimeout(() => inp.isConnected && inp.focus(), 250); }
+    $('#wForm', body).addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      const kg = num(ev.target.elements.kg.value);
+      if (kg === null || kg < 20 || kg > 400) { toast('Scrie o greutate validă (kg)'); return; }
+      db.weights[current] = Math.round(kg * 10) / 10;
+      save(); render(); closeSheet();
+      toast(`Salvat: ${kgFmt(kg)} kg`);
+    });
+    $('#wgForm', body).addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      const v = ev.target.elements.goal.value.trim();
+      const kg = num(v);
+      if (v && (kg === null || kg < 20 || kg > 400)) { toast('Scrie o greutate țintă validă (kg)'); return; }
+      db.settings.weightGoal = v ? Math.round(kg * 10) / 10 : null;
+      save(); render();
+      toast(v ? `Obiectiv: ${kgFmt(kg)} kg` : 'Obiectiv șters');
+      openWeight({ range });
+    });
+    body.addEventListener('click', (ev) => {
+      const r = ev.target.closest('[data-range]')?.dataset.range;
+      if (r !== undefined) return openWeight({ range: +r });
+      const k = ev.target.closest('[data-wdel]')?.dataset.wdel;
+      if (k) {
+        const old = db.weights[k];
+        delete db.weights[k];
+        save(); render(); openWeight({ range });
+        toastUndo('Cântărire ștearsă', () => { db.weights[k] = old; save(); render(); if (!sheet.hidden) openWeight({ range }); });
+      }
+    });
+  });
+}
+
 // ---------- Setări ----------
 function openSettings() {
   const prods = productsSorted();
@@ -713,6 +977,7 @@ $('#prevDay').addEventListener('click', () => { current = shiftKey(current, -1);
 $('#nextDay').addEventListener('click', () => { current = shiftKey(current, 1); render(); });
 $('#datePicker').addEventListener('change', (ev) => { if (ev.target.value) { current = ev.target.value; render(); } });
 $('#goalsBtn').addEventListener('click', openGoals);
+$('#weightCard').addEventListener('click', (ev) => { if (ev.target.closest('[data-wact]')) openWeight(); });
 $('#settingsBtn').addEventListener('click', openSettings);
 $('#addBtn').addEventListener('click', () => openAdd());
 $('#scanBtn').addEventListener('click', () => openScanner());

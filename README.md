@@ -9,7 +9,9 @@ Datele se salvează doar pe telefon (în browser). Fă din când în când o cop
 - Scanare cod de bare → caută produsul în [Open Food Facts](https://world.openfoodfacts.org).
 - Produs negăsit → îl adaugi manual cu valorile la 100 g; e salvat după codul de bare, deci data viitoare e recunoscut.
 - Introduci gramele mâncate → valorile se calculează direct proporțional (valoare la 100 g × grame / 100).
-- Căutare în produsele tale, editare și ștergere, copiere a zilei anterioare, grafic pe 7 zile.
+- Căutare după nume: în produsele tale, într-o listă de ~110 alimente de bază (valori medii USDA) și online, în produsele de marcă din Open Food Facts.
+- Greutate: obiectiv, cântărire zilnică, grafic de evoluție, ritm pe săptămână și estimarea datei la care atingi obiectivul.
+- Editare și ștergere, copiere a zilei anterioare, grafic pe 7 zile.
 
 ## Cum o pui pe telefon
 Camera merge doar prin **HTTPS**, deci aplicația trebuie publicată pe un hosting gratuit:
