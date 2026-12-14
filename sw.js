@@ -1,6 +1,6 @@
 // Service worker: aplicația pornește și fără internet.
-const CACHE = 'calorii-v2';
-const ASSETS = ['./', './index.html', './styles.css', './app.js', './foods.js', './manifest.webmanifest', './icon.svg', './icon-192.png', './icon-512.png'];
+const CACHE = 'calorii-v3';
+const ASSETS = ['./', './index.html', './styles.css', './app.js', './foods.js', './gym-data.js', './manifest.webmanifest', './icon.svg', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS.map((u) => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));

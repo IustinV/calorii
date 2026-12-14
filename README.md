@@ -12,6 +12,7 @@ Datele se salvează doar pe telefon (în browser). Fă din când în când o cop
 - Căutare după nume: în produsele tale, într-o listă de ~110 alimente de bază (valori medii USDA) și online, în produsele de marcă din Open Food Facts.
 - Greutate: obiectiv, cântărire zilnică, grafic de evoluție, ritm pe săptămână și estimarea datei la care atingi obiectivul.
 - Editare și ștergere, copiere a zilei anterioare, grafic pe 7 zile.
+- Sală: 4 programe (Full Body, Split pe grupe, Push/Pull/Legs, Upper/Lower), 47 de exerciții pe 7 grupe musculare cu indicații de execuție, jurnal de antrenament cu serii (kg × repetări), cronometru de pauză, greutățile de data trecută, recorduri și grafic de progres.
 
 ## Cum o pui pe telefon
 Camera merge doar prin **HTTPS**, deci aplicația trebuie publicată pe un hosting gratuit:

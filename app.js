@@ -1,6 +1,7 @@
 // ===== Calorii – jurnal alimentar (PWA, date salvate local pe telefon) =====
 
 import { FOODS } from './foods.js';
+import { MUSCLES, EXERCISES, PROGRAMS } from './gym-data.js';
 
 const STORE_KEY = 'calorii.v1';
 const MEALS = [
@@ -28,10 +29,11 @@ function load() {
         days: d.days || {},
         products: d.products || {},
         weights: d.weights || {},
+        gym: { programId: d.gym?.programId || null, workouts: Array.isArray(d.gym?.workouts) ? d.gym.workouts : [], active: d.gym?.active || null },
       };
     }
   } catch (e) { console.warn('Date corupte, pornesc de la zero', e); }
-  return { settings: { goals: { ...DEFAULT_GOALS }, weightGoal: null }, days: {}, products: {}, weights: {} };
+  return { settings: { goals: { ...DEFAULT_GOALS }, weightGoal: null }, days: {}, products: {}, weights: {}, gym: { programId: null, workouts: [], active: null } };
 }
 let db = load();
 function save() {
@@ -197,12 +199,16 @@ function openSheet(title, html, mount, { push = false } = {}) {
 function showTop() {
   const top = sheetStack[sheetStack.length - 1];
   $('#sheetTitle').textContent = top.title;
-  $('#sheetBody').innerHTML = top.html;
+  // element nou la fiecare ecran, ca ascultătorii de evenimente să nu se adune
+  const old = $('#sheetBody');
+  const body = old.cloneNode(false);
+  old.replaceWith(body);
+  body.innerHTML = typeof top.html === 'function' ? top.html() : top.html;
   $('#sheetBack').hidden = sheetStack.length < 2;
   sheet.hidden = false;
   document.body.style.overflow = 'hidden';
-  $('#sheetBody').scrollTop = 0;
-  top.mount?.($('#sheetBody'));
+  body.scrollTop = 0;
+  top.mount?.(body);
 }
 function back() {
   stopScanner();
@@ -912,6 +918,429 @@ function openWeight({ range = 90 } = {}) {
   });
 }
 
+// ---------- Sală ----------
+const EX = Object.fromEntries(EXERCISES.map((e) => [e.id, e]));
+const muscleName = (id) => MUSCLES.find((m) => m.id === id)?.name || '';
+let view = localStorage.getItem('calorii.view') === 'gym' ? 'gym' : 'nutri';
+
+function setView(v) {
+  view = v;
+  localStorage.setItem('calorii.view', v);
+  $$('.tabs [data-view]').forEach((b) => { b.classList.toggle('on', b.dataset.view === v); b.setAttribute('aria-selected', String(b.dataset.view === v)); });
+  $('#nutriView').hidden = v !== 'nutri';
+  $('#dateRow').hidden = v !== 'nutri';
+  $('#gymView').hidden = v !== 'gym';
+  $$('.bottombar [data-for]').forEach((b) => { b.hidden = b.dataset.for !== v; });
+  if (v === 'gym') renderGym();
+}
+
+const mmss = (sec) => { sec = Math.max(0, Math.round(sec)); return `${Math.floor(sec / 60)}:${pad(sec % 60)}`; };
+function elapsed(ts) {
+  const s = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  const h = Math.floor(s / 3600);
+  return h ? `${h}:${pad(Math.floor((s % 3600) / 60))}:${pad(s % 60)}` : mmss(s);
+}
+const firstNum = (s) => { const m = String(s ?? '').match(/\d+/); return m ? +m[0] : null; };
+function setTxt(ex, s) {
+  const w = ex?.bw && !s.kg ? '' : `${nf1.format(s.kg || 0)} kg × `;
+  return `${w}${s.reps}${ex?.unit === 'sec' ? ' s' : ''}`;
+}
+/** măsura progresului unei serii: 1RM estimat (Epley) sau repetări/secunde la greutatea corpului */
+const setMetric = (ex, s) => ((s.kg || 0) > 0 && ex?.unit !== 'sec' ? s.kg * (1 + s.reps / 30) : s.reps || 0);
+
+function workoutStats(w) {
+  let sets = 0, volume = 0;
+  for (const e of w.exercises) for (const s of e.sets) {
+    sets++;
+    if (EX[e.exId]?.unit !== 'sec') volume += (s.kg || 0) * (s.reps || 0);
+  }
+  return { sets, volume, min: Math.max(1, Math.round((w.duration || 0) / 60000)) };
+}
+function lastSets(exId, beforeTs = Infinity) {
+  const ws = db.gym.workouts;
+  for (let i = ws.length - 1; i >= 0; i--) {
+    if (ws[i].startedAt >= beforeTs) continue;
+    const e = ws[i].exercises.find((x) => x.exId === exId);
+    if (e?.sets.length) return { sets: e.sets, date: ws[i].date };
+  }
+  return null;
+}
+function nextDayOf(prog) {
+  const ws = db.gym.workouts;
+  for (let i = ws.length - 1; i >= 0; i--) {
+    if (ws[i].programId === prog.id) {
+      const idx = prog.days.findIndex((d) => d.id === ws[i].dayId);
+      return prog.days[(idx + 1) % prog.days.length];
+    }
+  }
+  return prog.days[0];
+}
+function makeExercise(exId, sets = 3, target = '8–12') {
+  const last = lastSets(exId);
+  return {
+    exId, target,
+    sets: Array.from({ length: sets }, (_, i) => {
+      const ls = last?.sets[Math.min(i, last.sets.length - 1)];
+      return { kg: ls ? ls.kg : null, reps: null, hint: ls ? ls.reps : firstNum(target), done: false };
+    }),
+  };
+}
+
+function renderGym() {
+  const el = $('#gymView');
+  const g = db.gym;
+  const prog = PROGRAMS.find((p) => p.id === g.programId);
+  let h = '';
+  if (g.active) {
+    const a = g.active;
+    const done = a.exercises.reduce((n, e) => n + e.sets.filter((s) => s.done).length, 0);
+    h += `<section class="card active-card"><div class="meal-head"><h3>Antrenament în desfășurare</h3></div>
+      <p style="margin:6px 0 10px">${esc(a.name)} <span class="muted">· ${done} serii făcute · început la ${new Date(a.startedAt).toLocaleTimeString('ro-RO', { hour: '2-digit', minute: '2-digit' })}</span></p>
+      <button class="btn primary block" data-g="resume">▶ Continuă antrenamentul</button></section>`;
+  }
+  if (prog) {
+    const next = nextDayOf(prog);
+    h += `<section class="card">
+      <div class="meal-head"><h3>${esc(prog.name)}</h3><button class="link-btn" data-g="programs">Schimbă</button></div>
+      <div class="muted">${esc(prog.perWeek)} · ${esc(prog.level)}</div>
+      <div class="section-title">Următorul antrenament: ${esc(next.name)}</div>
+      <ul class="ex-list">${next.items.map(([id, s, r]) => `<li><span>${esc(EX[id].name)}</span><span>${s} × ${esc(r)}</span></li>`).join('')}</ul>
+      ${g.active ? '' : `<button class="btn primary block" style="margin-top:10px" data-g="day" data-day="${next.id}">▶ Începe: ${esc(next.name)}</button>`}
+      ${prog.days.length > 1 ? `<div class="section-title">Sau alege altă zi</div>
+      <div class="quick">${prog.days.map((d) => `<button data-g="day" data-day="${d.id}">${esc(d.name)}</button>`).join('')}</div>` : ''}
+    </section>`;
+  } else {
+    h += `<section class="card"><div class="meal-head"><h3>Program de antrenament</h3></div>
+      <p class="muted">Alege un program: îți spune ce exerciții faci în fiecare zi, cu serii și repetări, și ține minte greutățile folosite.</p>
+      <button class="btn primary block" data-g="programs">Alege un program</button></section>`;
+  }
+
+  const t = todayKey();
+  const monday = shiftKey(t, -((dateOf(t).getDay() + 6) % 7));
+  const week = Array.from({ length: 7 }, (_, i) => shiftKey(monday, i));
+  const trained = new Set(g.workouts.map((w) => w.date));
+  const cnt = week.filter((k) => trained.has(k)).length;
+  h += `<section class="card"><div class="meal-head"><h3>Săptămâna asta</h3><span class="meal-kcal">${cnt} ${cnt === 1 ? 'antrenament' : 'antrenamente'}</span></div>
+    <div class="day-dots">${week.map((k) => `<div class="${trained.has(k) ? 'on' : ''} ${k === t ? 'today' : ''}"><i>${trained.has(k) ? '✓' : ''}</i>${dateOf(k).toLocaleDateString('ro-RO', { weekday: 'short' }).replace('.', '')}</div>`).join('')}</div></section>`;
+
+  h += `<section class="card"><div class="meal-head"><h3>Exerciții pe grupe musculare</h3></div>
+    <div class="muscle-grid">${MUSCLES.map((m) => `<button data-g="muscle" data-m="${m.id}">${m.name}<small>${EXERCISES.filter((e) => e.group === m.id).length} exerciții</small></button>`).join('')}</div></section>`;
+
+  const hist = g.workouts.slice().reverse().slice(0, 15);
+  h += `<section class="card"><div class="meal-head"><h3>Istoric antrenamente</h3><span class="meal-kcal">${g.workouts.length ? g.workouts.length + ' în total' : ''}</span></div>
+    ${hist.length ? hist.map((w) => {
+      const st = workoutStats(w);
+      return `<button class="list-item" data-g="workout" data-id="${w.id}"><div class="grow"><div class="t">${esc(w.name)}</div>
+        <div class="s">${esc(dateLabel(w.date))} · ${st.min} min · ${st.sets} serii${st.volume ? ` · ${nf0.format(st.volume)} kg volum` : ''}</div></div><span class="muted">›</span></button>`;
+    }).join('') : '<p class="muted">Încă niciun antrenament salvat.</p>'}</section>`;
+
+  el.innerHTML = h;
+  $('#gymStartBtn').textContent = g.active ? '▶ Continuă' : prog ? `▶ ${nextDayOf(prog).name}` : '▶ Alege un program';
+}
+
+function startWorkout(prog, day) {
+  if (db.gym.active && !confirm('Ai deja un antrenament început. Renunți la el și începi altul?')) { openWorkout(); return; }
+  db.gym.active = {
+    id: uid(), programId: prog?.id || null, dayId: day?.id || null,
+    name: day ? day.name : 'Antrenament liber',
+    date: todayKey(), startedAt: Date.now(),
+    exercises: day ? day.items.map(([id, sets, reps]) => makeExercise(id, sets, reps)) : [],
+  };
+  save(); renderGym(); openWorkout();
+  if (!day) openExercisePicker(addToWorkout, { push: true });
+}
+function addToWorkout(exId) {
+  if (!db.gym.active) return;
+  db.gym.active.exercises.push(makeExercise(exId));
+  save(); renderGym(); back();
+}
+
+function workoutHtml() {
+  const a = db.gym.active;
+  if (!a) return '<p class="muted">Nu ai niciun antrenament în desfășurare.</p>';
+  const done = a.exercises.reduce((n, e) => n + e.sets.filter((s) => s.done).length, 0);
+  const total = a.exercises.reduce((n, e) => n + e.sets.length, 0);
+  return `<div class="wk-head"><div class="grow">⏱ <b id="wkTime">${elapsed(a.startedAt)}</b> · ${done}/${total} serii</div>
+      <button class="btn primary" data-wk="finish" style="min-height:40px;padding:8px 14px">Termină</button></div>
+    ${a.exercises.map(exBlock).join('')}
+    ${a.exercises.length ? '' : '<p class="muted">Adaugă primul exercițiu.</p>'}
+    <button class="btn block" data-wk="addex">＋ Adaugă exercițiu</button>
+    <div class="stack" style="margin-top:16px">
+      <button class="btn primary block" data-wk="finish">✓ Termină și salvează antrenamentul</button>
+      <button class="btn danger block" data-wk="cancel">Renunță la antrenament</button>
+    </div>`;
+}
+function exBlock(e, i) {
+  const ex = EX[e.exId];
+  const last = lastSets(e.exId, db.gym.active.startedAt);
+  return `<div class="wk-ex" data-ex="${i}">
+    <div class="wk-ex-head">
+      <button class="name" data-wk="info">${esc(ex?.name || e.exId)} <span class="muted">ⓘ</span></button>
+      <span class="pill">${esc(e.target)}</span>
+      <button class="icon-btn small" data-wk="rmex" aria-label="Scoate exercițiul">✕</button>
+    </div>
+    <p class="wk-prev">${last ? `Data trecută (${esc(shortDate(last.date))}): ${last.sets.map((s) => setTxt(ex, s)).join(' · ')}` : 'Prima dată: alege o greutate cu care faci toate repetările corect.'}</p>
+    <div class="set-row hdr"><span>Serie</span><span>${ex?.bw ? 'kg extra' : 'kg'}</span><span>${ex?.unit === 'sec' ? 'secunde' : 'repetări'}</span><span>✓</span></div>
+    ${e.sets.map((s, j) => `<div class="set-row ${s.done ? 'done' : ''}" data-set="${j}">
+      <span class="n">${j + 1}</span>
+      <input class="input" data-f="kg" inputmode="decimal" value="${inputVal(s.kg)}" placeholder="${ex?.bw ? '0' : 'kg'}" autocomplete="off" aria-label="Greutate seria ${j + 1}">
+      <input class="input" data-f="reps" inputmode="numeric" value="${s.reps ?? ''}" placeholder="${esc(s.hint ?? '')}" autocomplete="off" aria-label="Repetări seria ${j + 1}">
+      <button class="chk" data-wk="done" aria-label="Marchează seria ${j + 1} ca făcută">✓</button>
+    </div>`).join('')}
+    <div class="row"><button class="btn" data-wk="addset">＋ Serie</button><button class="btn" data-wk="delset" ${e.sets.length <= 1 ? 'disabled' : ''}>− Serie</button></div>
+  </div>`;
+}
+
+function openWorkout() {
+  if (!db.gym.active) return;
+  openSheet(db.gym.active.name, workoutHtml, mountWorkout);
+}
+function mountWorkout(body) {
+  const A = () => db.gym.active;
+  const rerender = () => { const st = body.scrollTop; body.innerHTML = workoutHtml(); body.scrollTop = st; };
+  body.addEventListener('input', (ev) => {
+    const inp = ev.target.closest('[data-f]');
+    if (!inp || !A()) return;
+    const s = A().exercises[+inp.closest('[data-ex]').dataset.ex].sets[+inp.closest('[data-set]').dataset.set];
+    if (inp.dataset.f === 'kg') s.kg = num(inp.value);
+    else { const r = parseInt(inp.value, 10); s.reps = Number.isFinite(r) ? r : null; }
+    save();
+  });
+  body.addEventListener('click', (ev) => {
+    const b = ev.target.closest('[data-wk]');
+    if (!b || !A()) return;
+    const act = b.dataset.wk;
+    const exEl = b.closest('[data-ex]');
+    const i = exEl ? +exEl.dataset.ex : -1;
+    const e = i >= 0 ? A().exercises[i] : null;
+    const ex = e ? EX[e.exId] : null;
+    if (act === 'done') {
+      const row = b.closest('[data-set]');
+      const s = e.sets[+row.dataset.set];
+      if (!s.done) {
+        if (s.reps == null && s.hint != null && s.hint !== '') s.reps = firstNum(s.hint);
+        if (!(s.reps > 0)) { toast(ex?.unit === 'sec' ? 'Scrie câte secunde ai ținut' : 'Scrie numărul de repetări'); row.querySelector('[data-f=reps]').focus(); return; }
+        if (s.kg == null && ex?.bw) s.kg = 0;
+        if (s.kg == null) { toast('Scrie greutatea (kg)'); row.querySelector('[data-f=kg]').focus(); return; }
+        s.done = true;
+        const j = +row.dataset.set;
+        for (let k = j + 1; k < e.sets.length; k++) {
+          if (e.sets[k].done) continue;
+          if (e.sets[k].kg == null) e.sets[k].kg = s.kg;
+          if (e.sets[k].reps == null) e.sets[k].hint = s.reps;
+        }
+        startRest(ex?.rest || 90);
+      } else s.done = false;
+      save(); rerender(); renderGym();
+      return;
+    }
+    if (act === 'addset') {
+      const l = e.sets[e.sets.length - 1];
+      e.sets.push({ kg: l?.kg ?? null, reps: null, hint: l?.reps ?? l?.hint ?? '', done: false });
+      save(); rerender(); return;
+    }
+    if (act === 'delset') { if (e.sets.length > 1) { e.sets.pop(); save(); rerender(); } return; }
+    if (act === 'rmex') {
+      if (confirm(`Scoți „${ex?.name}” din antrenament?`)) { A().exercises.splice(i, 1); save(); rerender(); }
+      return;
+    }
+    if (act === 'info') return openExercise(e.exId, { push: true });
+    if (act === 'addex') return openExercisePicker(addToWorkout, { push: true });
+    if (act === 'finish') return finishWorkout();
+    if (act === 'cancel' && confirm('Renunți la antrenament? Seriile notate se pierd.')) {
+      db.gym.active = null; stopRest(); save(); closeSheet(); renderGym();
+    }
+  });
+}
+
+function finishWorkout() {
+  const a = db.gym.active;
+  const exercises = a.exercises
+    .map((e) => ({ exId: e.exId, target: e.target, sets: e.sets.filter((s) => s.done).map((s) => ({ kg: s.kg || 0, reps: s.reps })) }))
+    .filter((e) => e.sets.length);
+  if (!exercises.length) {
+    if (confirm('Nu ai bifat nicio serie (butonul ✓). Renunți la antrenament?')) { db.gym.active = null; stopRest(); save(); closeSheet(); renderGym(); }
+    return;
+  }
+  const w = {
+    id: a.id, date: a.date, programId: a.programId, dayId: a.dayId, name: a.name,
+    startedAt: a.startedAt, duration: Math.min(Date.now() - a.startedAt, 4 * 3600e3), exercises,
+  };
+  db.gym.workouts.push(w);
+  db.gym.active = null;
+  stopRest(); save(); closeSheet(); renderGym();
+  const st = workoutStats(w);
+  toast(`Bravo! 💪 ${st.min} min · ${st.sets} serii${st.volume ? ` · ${nf0.format(st.volume)} kg volum` : ''}`, 4000);
+}
+
+// ---- cronometru de pauză
+let restEnd = 0, audioCtx = null;
+const restPill = $('#restPill');
+restPill.innerHTML = '<span id="restTxt"></span><button data-rest="add">+30 s</button><button data-rest="stop" aria-label="Oprește pauza">✕</button>';
+function startRest(sec) {
+  try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); audioCtx.resume(); } catch {}
+  restEnd = Date.now() + sec * 1000;
+  restPill.classList.remove('go');
+  tickRest();
+}
+function stopRest() { restEnd = 0; restPill.hidden = true; }
+function beep() {
+  if (!audioCtx) return;
+  try {
+    [0, 0.25].forEach((t) => {
+      const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.frequency.value = 880; g.gain.value = 0.15;
+      o.connect(g); g.connect(audioCtx.destination);
+      o.start(audioCtx.currentTime + t); o.stop(audioCtx.currentTime + t + 0.15);
+    });
+  } catch {}
+}
+function tickRest() {
+  if (!restEnd) return;
+  const left = Math.ceil((restEnd - Date.now()) / 1000);
+  restPill.hidden = false;
+  if (left > 0) {
+    $('#restTxt').textContent = `⏱ Pauză ${mmss(left)}`;
+    $$('button', restPill).forEach((b) => { b.hidden = false; });
+  } else if (left > -5) {
+    if (!restPill.classList.contains('go')) { restPill.classList.add('go'); navigator.vibrate?.([250, 120, 250]); beep(); }
+    $('#restTxt').textContent = '💪 Gata pauza, următoarea serie!';
+    $$('button', restPill).forEach((b) => { b.hidden = b.dataset.rest !== 'stop'; });
+  } else stopRest();
+}
+restPill.addEventListener('click', (ev) => {
+  const r = ev.target.closest('[data-rest]')?.dataset.rest;
+  if (r === 'add') { restEnd = Math.max(restEnd, Date.now()) + 30000; restPill.classList.remove('go'); tickRest(); }
+  if (r === 'stop') stopRest();
+});
+setInterval(() => {
+  tickRest();
+  const t = $('#wkTime');
+  if (t && db.gym.active) t.textContent = elapsed(db.gym.active.startedAt);
+}, 1000);
+
+// ---- programe, exerciții, istoric
+function openPrograms() {
+  const html = `<p class="muted" style="margin-top:0">Alege programul după câte zile pe săptămână poți merge la sală.</p>` +
+    PROGRAMS.map((p) => `<button class="list-item" data-p="${p.id}"><div class="grow">
+      <div class="t">${esc(p.name)} ${p.id === db.gym.programId ? '<span class="pill">actual</span>' : ''}</div>
+      <div class="s"><b>${esc(p.perWeek)}</b> · ${esc(p.level)}</div><div class="s">${esc(p.desc)}</div></div><span class="muted">›</span></button>`).join('');
+  openSheet('Programe de antrenament', html, (body) => body.addEventListener('click', (ev) => {
+    const id = ev.target.closest('[data-p]')?.dataset.p;
+    if (id) openProgram(id, true);
+  }));
+}
+function openProgram(id, push = false) {
+  const p = PROGRAMS.find((x) => x.id === id);
+  const cur = db.gym.programId === id;
+  const html = `<p class="muted" style="margin-top:0"><b>${esc(p.perWeek)}</b> · ${esc(p.level)}</p><p>${esc(p.desc)}</p>
+    ${p.days.map((d) => `<div class="section-title">${esc(d.name)}</div><ul class="ex-list">${d.items.map(([eid, s, r]) =>
+      `<li><button class="link-btn" style="color:inherit;font-weight:500;text-align:left" data-ex="${eid}">${esc(EX[eid].name)} <span class="muted">ⓘ</span></button><span>${s} × ${esc(r)}</span></li>`).join('')}</ul>`).join('')}
+    <p class="hint" style="margin-top:12px">Repetările sunt orientative: alege o greutate cu care ajungi în interval și îți mai rămân 1–2 repetări „în rezervă”. Când atingi capătul de sus al intervalului la toate seriile, crește greutatea data viitoare.</p>
+    ${cur ? '<p class="muted">Acesta este programul tău actual.</p>' : '<button class="btn primary block" data-act="choose">Alege acest program</button>'}`;
+  openSheet(p.name, html, (body) => body.addEventListener('click', (ev) => {
+    const ex = ev.target.closest('[data-ex]')?.dataset.ex;
+    if (ex) return openExercise(ex, { push: true });
+    if (ev.target.closest('[data-act=choose]')) {
+      db.gym.programId = id; save(); renderGym(); closeSheet();
+      toast('Program ales: ' + p.name);
+    }
+  }), { push });
+}
+function exerciseRow(e) {
+  const best = exerciseHistory(e.id).best;
+  return `<button class="list-item" data-exid="${e.id}"><div class="grow"><div class="t">${esc(e.name)}</div>
+    <div class="s">${esc(e.equip)}${best ? ' · record ' + esc(setTxt(e, best)) : ''}</div></div><span class="muted">›</span></button>`;
+}
+function openMuscle(mId) {
+  const html = `<div>${EXERCISES.filter((e) => e.group === mId).map(exerciseRow).join('')}</div>`;
+  openSheet(muscleName(mId), html, (body) => body.addEventListener('click', (ev) => {
+    const id = ev.target.closest('[data-exid]')?.dataset.exid;
+    if (id) openExercise(id, { push: true });
+  }));
+}
+function openExercisePicker(onPick, { push = false } = {}) {
+  let group = MUSCLES[0].id;
+  const html = () => `<div class="muscle-grid" style="margin-top:0">${MUSCLES.map((m) => `<button data-m="${m.id}" class="${m.id === group ? 'on' : ''}">${m.name}</button>`).join('')}</div>
+    <div style="margin-top:8px">${EXERCISES.filter((e) => e.group === group).map((e) => `<button class="list-item" data-pick="${e.id}"><div class="grow"><div class="t">${esc(e.name)}</div><div class="s">${esc(e.equip)}</div></div><span class="pill">＋ Adaugă</span></button>`).join('')}</div>`;
+  openSheet('Alege exercițiul', html, (body) => body.addEventListener('click', (ev) => {
+    const m = ev.target.closest('[data-m]')?.dataset.m;
+    if (m) { group = m; body.innerHTML = html(); return; }
+    const id = ev.target.closest('[data-pick]')?.dataset.pick;
+    if (id) onPick(id);
+  }), { push });
+}
+function exerciseHistory(id) {
+  const e = EX[id];
+  const sessions = [];
+  let best = null;
+  for (const w of db.gym.workouts) {
+    const x = w.exercises.find((y) => y.exId === id);
+    if (!x?.sets.length) continue;
+    const top = x.sets.reduce((b, s) => (setMetric(e, s) > setMetric(e, b) ? s : b));
+    sessions.push({ k: w.date, kg: Math.round(setMetric(e, top) * 10) / 10, top, sets: x.sets });
+    if (!best || setMetric(e, top) > setMetric(e, best)) best = top;
+  }
+  return { sessions, best };
+}
+function openExercise(id, { push = false } = {}) {
+  const e = EX[id];
+  const { sessions, best } = exerciseHistory(id);
+  const weighted = best && (best.kg || 0) > 0 && e.unit !== 'sec';
+  const html = `
+    <div class="muted">${esc(muscleName(e.group))} · ${esc(e.equip)}${e.also ? ` · lucrează și: ${esc(e.also)}` : ''}</div>
+    <div class="section-title">Cum se execută</div>
+    <ul class="tips">${e.tips.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>
+    <a class="btn block" href="https://www.youtube.com/results?search_query=${encodeURIComponent(e.en + ' proper form')}" target="_blank" rel="noopener">▶ Vezi execuția pe YouTube</a>
+    <p class="hint" style="margin-top:8px">Pauză recomandată între serii: ${mmss(e.rest)} min.</p>
+    <div class="section-title">Progresul tău</div>
+    ${sessions.length ? `
+      <p style="margin:4px 0">🏆 Cea mai bună serie: <b>${esc(setTxt(e, best))}</b>${weighted ? ` <span class="muted">(1RM estimat ${nf1.format(setMetric(e, best))} kg)</span>` : ''}</p>
+      ${sessions.length > 1 ? `<div class="muted" style="font-size:13px">${weighted ? '1RM estimat (kg)' : e.unit === 'sec' ? 'Secunde (cea mai bună serie)' : 'Repetări (cea mai bună serie)'}</div>${weightChart(sessions.slice(-30), null)}` : ''}
+      ${sessions.slice(-6).reverse().map((s) => `<div class="list-item"><div class="grow"><div class="t" style="font-weight:500">${esc(dateLabel(s.k))}</div>
+        <div class="s">${s.sets.map((x) => esc(setTxt(e, x))).join(' · ')}</div></div></div>`).join('')}`
+    : '<p class="muted">Încă nu ai făcut acest exercițiu. După primul antrenament vezi aici recordul și evoluția.</p>'}`;
+  openSheet(e.name, html, null, { push });
+}
+function openWorkoutDetail(id) {
+  const w = db.gym.workouts.find((x) => x.id === id);
+  if (!w) return;
+  const st = workoutStats(w);
+  const html = `<p class="muted" style="margin-top:0">${esc(dateLabel(w.date))} · ora ${new Date(w.startedAt).toLocaleTimeString('ro-RO', { hour: '2-digit', minute: '2-digit' })} · ${st.min} min · ${st.sets} serii${st.volume ? ` · ${nf0.format(st.volume)} kg volum` : ''}</p>
+    ${w.exercises.map((e) => `<div class="section-title">${esc(EX[e.exId]?.name || e.exId)}</div>
+      <ul class="ex-list">${e.sets.map((s, j) => `<li><span>Seria ${j + 1}</span><span>${esc(setTxt(EX[e.exId], s))}</span></li>`).join('')}</ul>`).join('')}
+    <button class="btn danger block" style="margin-top:16px" data-act="del">Șterge antrenamentul</button>`;
+  openSheet(w.name, html, (body) => body.addEventListener('click', (ev) => {
+    if (!ev.target.closest('[data-act=del]')) return;
+    if (!confirm('Ștergi acest antrenament din istoric?')) return;
+    db.gym.workouts = db.gym.workouts.filter((x) => x.id !== id);
+    save(); renderGym(); closeSheet(); toast('Antrenament șters');
+  }));
+}
+
+$$('.tabs [data-view]').forEach((b) => b.addEventListener('click', () => setView(b.dataset.view)));
+$('#gymView').addEventListener('click', (ev) => {
+  const b = ev.target.closest('[data-g]');
+  if (!b) return;
+  const act = b.dataset.g;
+  const prog = PROGRAMS.find((p) => p.id === db.gym.programId);
+  if (act === 'resume') openWorkout();
+  if (act === 'programs') openPrograms();
+  if (act === 'day') startWorkout(prog, prog.days.find((d) => d.id === b.dataset.day));
+  if (act === 'muscle') openMuscle(b.dataset.m);
+  if (act === 'workout') openWorkoutDetail(b.dataset.id);
+});
+$('#gymStartBtn').addEventListener('click', () => {
+  const prog = PROGRAMS.find((p) => p.id === db.gym.programId);
+  if (db.gym.active) openWorkout();
+  else if (prog) startWorkout(prog, nextDayOf(prog));
+  else openPrograms();
+});
+$('#gymFreeBtn').addEventListener('click', () => {
+  if (db.gym.active) { openWorkout(); openExercisePicker(addToWorkout, { push: true }); }
+  else startWorkout(null, null);
+});
+
 // ---------- Setări ----------
 function openSettings() {
   const prods = productsSorted();
@@ -1005,6 +1434,7 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('storage', (ev) => { if (ev.key === STORE_KEY) { db = load(); render(); } });
 
 render();
+setView(view);
 
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
   navigator.serviceWorker.register('sw.js').catch((e) => console.warn('SW', e));
